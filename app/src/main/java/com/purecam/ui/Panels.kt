@@ -470,11 +470,15 @@ fun SettingsDialog(vm: CameraViewModel, ui: UiState) {
                 ChoiceRow("Time-lapse speed", CameraViewModel.TIMELAPSE_SPEEDS, s.timelapseSpeed, { "${it}x faster" }) { v ->
                     vm.updateSettings { it.copy(timelapseSpeed = v) }
                 }
-                ChoiceRow("Resolution", VideoResolution.entries.toList(), s.videoResolution, { it.label }) { r ->
+                val (effRes, effFps) = vm.effectiveVideo(ui)
+                ChoiceRow("Resolution", vm.videoResolutionChoices(ui), effRes, { it.label }) { r ->
                     vm.updateSettings(reopenCamera = videoMode) { it.copy(videoResolution = r) }
                 }
-                ChoiceRow("Frame rate", listOf(24, 30, 60), s.videoFps, { "$it fps" }) { f ->
-                    vm.updateSettings(reopenCamera = videoMode) { it.copy(videoFps = f) }
+                ChoiceRow("Frame rate", vm.videoFpsChoices(ui), effFps, { "$it fps" }) { f ->
+                    vm.updateSettings(reopenCamera = videoMode) { it.copy(videoResolution = effRes, videoFps = f) }
+                }
+                if (ui.videoOptions.isNotEmpty() && ui.videoOptions.size < VideoResolution.entries.size) {
+                    InfoText("Only the resolutions this lens and the phone's video encoder can record are listed.")
                 }
                 ChoiceRow("Codec", VideoCodec.entries.toList(), s.videoCodec, { it.label }) { c -> vm.updateSettings { it.copy(videoCodec = c) } }
                 SwitchRow("High bitrate", s.videoHighBitrate) { vm.updateSettings { it.copy(videoHighBitrate = !it.videoHighBitrate) } }

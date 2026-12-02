@@ -7,12 +7,14 @@ import android.opengl.EGLSurface
 import android.opengl.GLES20
 import android.os.Handler
 import android.os.HandlerThread
+import android.os.SystemClock
 import android.util.Log
 import android.view.Surface
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
+import kotlin.math.abs
 
 /**
  * Camera frames arrive on a SurfaceTexture (OES texture). Each frame is drawn through the filter
@@ -32,7 +34,21 @@ class GlRenderer {
     private var inputH = 1440
     private val texMatrix = FloatArray(16)
 
-    private class Target(val surface: Surface, val egl: EGLSurface, var w: Int, var h: Int, val flipX: Boolean)
+    private class Target(
+        val surface: Surface,
+        val egl: EGLSurface,
+        var w: Int,
+        var h: Int,
+        val flipX: Boolean,
+        /** Quarter turns: 1 draws portrait content into a landscape buffer (rotated 90° counter-clockwise). */
+        val rot: Int = 0,
+        /** Re-time frames onto the CLOCK_MONOTONIC timeline MediaRecorder's audio track uses. */
+        val monotonicPts: Boolean = false,
+    ) {
+        /** Camera-clock minus monotonic-clock offset, decided on the first frame (Long.MIN_VALUE = not yet). */
+        var ptsOffset = Long.MIN_VALUE
+        var lastPts = Long.MIN_VALUE
+    }
 
     private var display: Target? = null
     private val encoders = LinkedHashMap<String, Target>()
@@ -193,10 +209,19 @@ class GlRenderer {
         }
     }
 
-    fun addEncoder(key: String, surface: Surface, w: Int, h: Int, flipX: Boolean) {
+    /**
+     * @param rotation quarter turns; 1 = portrait content stored in a landscape [w]×[h] buffer (the
+     *   player rotates it back via the orientation hint). Hardware encoders reliably support landscape
+     *   sizes like 3840×2160 but often reject or corrupt the portrait 2160×3840.
+     * @param monotonicPts re-time frames to CLOCK_MONOTONIC. Needed for MediaRecorder with audio: its
+     *   audio track is stamped with the monotonic clock while most cameras stamp frames with
+     *   CLOCK_BOOTTIME. Once the phone has slept these differ by hours, and the resulting MP4 has the
+     *   video track starting hours after the audio, so it won't play.
+     */
+    fun addEncoder(key: String, surface: Surface, w: Int, h: Int, flipX: Boolean, rotation: Int = 0, monotonicPts: Boolean = false) {
         runSync {
             encoders.remove(key)?.let { egl.makeCurrent(pbuffer); egl.releaseSurface(it.egl) }
-            encoders[key] = Target(surface, egl.createWindowSurface(surface), w, h, flipX)
+            encoders[key] = Target(surface, egl.createWindowSurface(surface), w, h, flipX, rotation, monotonicPts)
         }
     }
 
@@ -255,11 +280,25 @@ class GlRenderer {
             egl.swap(d.egl)
         }
         for (t in encoders.values) {
+            val pts = encoderPts(t, ts)
+            // Encoders reject timestamps that don't increase; skip such a frame rather than corrupt the file.
+            if (pts <= t.lastPts) continue
             if (!egl.makeCurrent(t.egl)) continue
-            draw(t.w, t.h, cw, ch, t.flipX, p, k, false)
-            egl.setPresentationTime(t.egl, ts)
-            egl.swap(t.egl)
+            draw(t.w, t.h, cw, ch, t.flipX, p, k, false, t.rot)
+            egl.setPresentationTime(t.egl, pts)
+            if (egl.swap(t.egl)) t.lastPts = pts
         }
+    }
+
+    private fun encoderPts(t: Target, ts: Long): Long {
+        if (!t.monotonicPts) return ts
+        if (t.ptsOffset == Long.MIN_VALUE) {
+            val mono = System.nanoTime()
+            val boot = SystemClock.elapsedRealtimeNanos()
+            // Whichever clock the frame timestamp is closer to is the camera's timebase.
+            t.ptsOffset = if (abs(boot - ts) < abs(mono - ts)) boot - mono else 0L
+        }
+        return ts - t.ptsOffset
     }
 
     private fun draw(

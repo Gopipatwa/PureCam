@@ -91,7 +91,7 @@ data class AppSettings(
     val filterIntensity: Float = 1f,
     val geotag: Boolean = false,
     val photoFormat: PhotoFormat = PhotoFormat.JPEG,
-    val colorProfile: ColorProfile = ColorProfile.STANDARD,
+    val colorProfile: ColorProfile = ColorProfile.NATURAL,
     val videoKind: VideoKind = VideoKind.NORMAL,
     val slowMoFps: Int = 240,
     val timelapseSpeed: Int = 10,
@@ -131,7 +131,7 @@ class SettingsStore(context: Context) {
             filterIntensity = p.getFloat("filterIntensity", d.filterIntensity),
             geotag = p.getBoolean("geotag", d.geotag),
             photoFormat = enumOr(p.getString("photoFormat", null), d.photoFormat),
-            colorProfile = enumOr(p.getString("colorProfile", null), d.colorProfile),
+            colorProfile = enumOr(p.getString("colorProfileV2", null), d.colorProfile),
             videoKind = enumOr(p.getString("videoKind", null), d.videoKind),
             slowMoFps = p.getInt("slowMoFps", d.slowMoFps),
             timelapseSpeed = p.getInt("timelapseSpeed", d.timelapseSpeed),
@@ -167,7 +167,7 @@ class SettingsStore(context: Context) {
             .putFloat("filterIntensity", s.filterIntensity)
             .putBoolean("geotag", s.geotag)
             .putString("photoFormat", s.photoFormat.name)
-            .putString("colorProfile", s.colorProfile.name)
+            .putString("colorProfileV2", s.colorProfile.name)
             .putString("videoKind", s.videoKind.name)
             .putInt("slowMoFps", s.slowMoFps)
             .putInt("timelapseSpeed", s.timelapseSpeed)

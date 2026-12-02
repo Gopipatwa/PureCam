@@ -150,9 +150,12 @@ class VideoRecorder(private val context: Context) {
             return s
         }
 
+        /** Building the codec list is slow (tens of ms) and it never changes, so query it once. */
+        private val encoders by lazy { MediaCodecList(MediaCodecList.REGULAR_CODECS).codecInfos.filter { it.isEncoder } }
+
         fun encoderSupports(mime: String, w: Int, h: Int, fps: Int): Boolean =
-            MediaCodecList(MediaCodecList.REGULAR_CODECS).codecInfos.any { info ->
-                info.isEncoder && info.supportedTypes.any { it.equals(mime, ignoreCase = true) } &&
+            encoders.any { info ->
+                info.supportedTypes.any { it.equals(mime, ignoreCase = true) } &&
                     runCatching {
                         info.getCapabilitiesForType(mime).videoCapabilities.areSizeAndRateSupported(w, h, fps.toDouble())
                     }.getOrDefault(false)

@@ -12,8 +12,8 @@ android {
         applicationId = "com.purecam"
         minSdk = 30          // Android 11+ (Redmi Note 13 Pro+ ships with Android 13)
         targetSdk = 35
-        versionCode = 8
-        versionName = "1.5"
+        versionCode = 9
+        versionName = "1.6"
     }
 
     buildTypes {

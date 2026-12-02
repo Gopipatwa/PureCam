@@ -37,6 +37,7 @@ import com.purecam.model.Processing
 import com.purecam.model.WbPreset
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.android.asCoroutineDispatcher
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
@@ -171,6 +172,8 @@ class CameraController(context: Context) {
     private var autoTransform: ColorSpaceTransform? = null
     private var precaptureWaiter: ((Int?) -> Unit)? = null
     private var hsRecording = false
+    /** Latest CONTROL_AF_STATE from the viewfinder stream (camera thread only). */
+    private var lastAfState = CameraMetadata.CONTROL_AF_STATE_INACTIVE
 
     // ---------------------------------------------------------------- open / close
 
@@ -232,6 +235,7 @@ class CameraController(context: Context) {
         pending.forEach { it.fail(err) }
         pending.clear()
         precaptureWaiter = null
+        lastAfState = CameraMetadata.CONTROL_AF_STATE_INACTIVE
     }
 
     private fun closeReaders() {
@@ -458,6 +462,7 @@ class CameraController(context: Context) {
                 result.get(CaptureResult.COLOR_CORRECTION_TRANSFORM)?.let { autoTransform = it }
             }
             precaptureWaiter?.invoke(ae)
+            result.get(CaptureResult.CONTROL_AF_STATE)?.let { lastAfState = it }
             val now = SystemClock.elapsedRealtime()
             if (now - lastStatsAt > 120) {
                 lastStatsAt = now
@@ -667,8 +672,17 @@ class CameraController(context: Context) {
 
     // ---------------------------------------------------------------- still capture
 
-    suspend fun capture(jpegOrientation: Int, quality: Int, includeRaw: Boolean, location: Location? = null): StillShot {
+    suspend fun capture(
+        jpegOrientation: Int,
+        quality: Int,
+        includeRaw: Boolean,
+        location: Location? = null,
+        waitForFocus: Boolean = true,
+    ): StillShot {
         val shot = withContext(dispatcher) {
+            if (session == null || device == null) throw CameraException("Camera not ready")
+            // Shooting while continuous AF is still hunting gives soft photos; give it a moment to land.
+            if (waitForFocus && controls.focusDiopters == null) awaitFocus()
             val s = session ?: throw CameraException("Camera not ready")
             val dev = device ?: throw CameraException("Camera not ready")
             val jr = jpegReader ?: throw CameraException("Photo output not configured")
@@ -813,6 +827,15 @@ class CameraController(context: Context) {
         return NightFrames(jpegs, lens.chars, jpegOrientation)
     }
 
+    private suspend fun awaitFocus() {
+        fun scanning() = lastAfState == CameraMetadata.CONTROL_AF_STATE_PASSIVE_SCAN ||
+            lastAfState == CameraMetadata.CONTROL_AF_STATE_ACTIVE_SCAN
+        if (!scanning()) return
+        withTimeoutOrNull(AF_SETTLE_MAX_MS) {
+            while (scanning()) delay(16) // runs on the camera thread, so results keep arriving meanwhile
+        }
+    }
+
     private suspend fun runPrecapture(s: CameraCaptureSession, dev: CameraDevice) {
         val done = CompletableDeferred<Unit>()
         var started = false
@@ -877,6 +900,7 @@ class CameraController(context: Context) {
         private const val NIGHT_MAX_FRAME_NS = 125_000_000L
         private const val NIGHT_FRAMES_DARK = 8
         private const val NIGHT_FRAMES_DIM = 5
+        private const val AF_SETTLE_MAX_MS = 700L
 
         /** Map a tap in portrait viewfinder space to normalised sensor coordinates. */
         fun viewToSensor(u: Float, v: Float, sensorOrientation: Int, front: Boolean): PointF {

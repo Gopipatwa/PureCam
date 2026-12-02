@@ -2,6 +2,7 @@ package com.purecam.gl
 
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.graphics.ColorSpace
 import android.opengl.EGLSurface
 import android.opengl.GLES20
 import android.opengl.GLUtils
@@ -80,6 +81,9 @@ class PhotoProcessor(private val cacheDir: File) {
         ) ?: error("Could not decode photo")
         val sw = src.width
         val sh = src.height
+        // Many phones write Display P3 JPEGs. The shader works on the encoded values either way, so
+        // tag the output with the source's colour space; otherwise it's saved as sRGB and looks washed out.
+        val colorSpace = src.colorSpace ?: ColorSpace.get(ColorSpace.Named.SRGB)
 
         var outW = sw
         var outH = sh
@@ -118,7 +122,7 @@ class PhotoProcessor(private val cacheDir: File) {
         GlUtil.deleteFramebuffer(fbo, outTex)
         GLES20.glDeleteTextures(1, intArrayOf(inTex), 0)
 
-        val out = Bitmap.createBitmap(outW, outH, Bitmap.Config.ARGB_8888)
+        val out = Bitmap.createBitmap(outW, outH, Bitmap.Config.ARGB_8888, false, colorSpace)
         buf.position(0)
         out.copyPixelsFromBuffer(buf)
         val bos = ByteArrayOutputStream(outW * outH / 3)

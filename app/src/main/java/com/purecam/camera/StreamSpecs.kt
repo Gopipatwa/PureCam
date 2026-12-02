@@ -133,6 +133,26 @@ object StreamSpecs {
             ?: Size(1920, 1080)
     }
 
+    /**
+     * Video resolutions this lens can stream at exactly, each with the frame rates both the camera
+     * (an AE target range ending at that rate) and the phone's encoder ([encoderOk], landscape size) handle.
+     */
+    fun videoOptions(lens: Lens, encoderOk: (w: Int, h: Int, fps: Int) -> Boolean): Map<VideoResolution, List<Int>> {
+        val sizes = map(lens)?.getOutputSizes(SurfaceTexture::class.java)?.toSet().orEmpty()
+        val ranges = lens.openChars.get(CameraCharacteristics.CONTROL_AE_AVAILABLE_TARGET_FPS_RANGES) ?: emptyArray()
+        val out = LinkedHashMap<VideoResolution, List<Int>>()
+        for (r in VideoResolution.entries) {
+            val size = Size(r.width, r.height)
+            if (size !in sizes) continue
+            val camMax = maxFps(lens, size)
+            val fpsList = VIDEO_FPS.filter { f -> f <= camMax && ranges.any { it.upper == f } && encoderOk(r.width, r.height, f) }
+            if (fpsList.isNotEmpty()) out[r] = fpsList
+        }
+        return out
+    }
+
+    val VIDEO_FPS = listOf(24, 30, 60)
+
     /** Highest frame rate this stream size can run at. */
     fun maxFps(lens: Lens, size: Size): Int {
         val d = runCatching { map(lens)?.getOutputMinFrameDuration(SurfaceTexture::class.java, size) }.getOrNull() ?: 0L

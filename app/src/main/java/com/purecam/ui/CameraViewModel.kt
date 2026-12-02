@@ -55,6 +55,7 @@ import com.purecam.model.PhotoFormat
 import com.purecam.model.SettingsStore
 import com.purecam.model.VideoCodec
 import com.purecam.model.VideoKind
+import com.purecam.model.VideoResolution
 import com.purecam.model.VolumeKeyAction
 import com.purecam.model.WbPreset
 import com.purecam.util.DngCrop
@@ -129,6 +130,8 @@ data class UiState(
     /** Camera closed after a while without touches, to save battery and heat. */
     val standby: Boolean = false,
     val slowMoOptions: Map<Int, Size> = emptyMap(),
+    /** Video resolutions this lens + encoder can actually record, with their frame rates. */
+    val videoOptions: Map<VideoResolution, List<Int>> = emptyMap(),
     /** > 0 while the camera runs a slow-motion (high-speed) session. */
     val activeHighSpeedFps: Int = 0,
 )
@@ -385,8 +388,17 @@ class CameraViewModel(app: Application) : AndroidViewModel(app) {
     private fun buildSpec(st: UiState, lens: Lens): SessionSpec {
         val s = st.settings
         return if (st.mode == CameraMode.VIDEO) {
-            val size = StreamSpecs.videoSize(lens, s.videoResolution)
-            val fps = if (StreamSpecs.maxFps(lens, size) >= s.videoFps) s.videoFps else 30
+            val (res, wantFps) = effectiveVideo(st)
+            val size: Size
+            val fps: Int
+            if (st.videoOptions.isEmpty()) {
+                // Nothing matched exactly: best effort with the closest 16:9 size.
+                size = StreamSpecs.videoSize(lens, res)
+                fps = if (StreamSpecs.maxFps(lens, size) >= wantFps) wantFps else 30
+            } else {
+                size = Size(res.width, res.height)
+                fps = wantFps
+            }
             SessionSpec(CameraMode.VIDEO, size, null, null, null, StreamSpecs.fpsRange(lens, fps, true))
         } else {
             val photo = effectivePhoto(st)
@@ -417,16 +429,50 @@ class CameraViewModel(app: Application) : AndroidViewModel(app) {
         return st.photoSize
     }
 
+    /**
+     * The resolution and frame rate video actually uses: the user's choice when this lens and the
+     * encoder support it, otherwise the nearest supported one (the setting itself is kept, so going
+     * back to a lens that can do it restores it).
+     */
+    fun effectiveVideo(st: UiState): Pair<VideoResolution, Int> {
+        val s = st.settings
+        val opts = st.videoOptions
+        if (opts.isEmpty()) return s.videoResolution to s.videoFps
+        val res = if (s.videoResolution in opts) s.videoResolution else {
+            opts.keys.filter { it.height <= s.videoResolution.height }.maxByOrNull { it.height }
+                ?: opts.keys.minBy { it.height }
+        }
+        val rates = opts.getValue(res)
+        val fps = when {
+            s.videoFps in rates -> s.videoFps
+            30 in rates -> 30
+            else -> rates.max()
+        }
+        return res to fps
+    }
+
+    /** Resolutions to offer in the UI (only ones that record on this lens). */
+    fun videoResolutionChoices(st: UiState): List<VideoResolution> =
+        st.videoOptions.keys.toList().ifEmpty { VideoResolution.entries.toList() }
+
+    fun videoFpsChoices(st: UiState): List<Int> =
+        st.videoOptions[effectiveVideo(st).first] ?: StreamSpecs.VIDEO_FPS
+
     private fun refreshLensDerived() {
         _ui.update { st ->
             val lens = st.lens ?: return@update st
             val caps = CameraCaps.from(lens)
+            val videoOpts = StreamSpecs.videoOptions(lens) { w, h, fps ->
+                VideoRecorder.encoderSupports(VideoCodec.H264.mime, w, h, fps) ||
+                    VideoRecorder.encoderSupports(VideoCodec.HEVC.mime, w, h, fps)
+            }
             val opts = StreamSpecs.photoOptions(lens, st.settings.aspect)
             val saved = store.photoSize("${lens.key}|${st.settings.aspect.name}")
             val sel = opts.firstOrNull { it.id == saved } ?: opts.firstOrNull { !it.maxRes } ?: opts.firstOrNull()
             st.copy(
                 caps = caps,
                 slowMoOptions = StreamSpecs.highSpeedOptions(lens),
+                videoOptions = videoOpts,
                 photoOptions = opts,
                 photoSize = sel,
                 zoom = st.zoom.coerceIn(caps.zoomMin, caps.zoomMax),
@@ -971,7 +1017,9 @@ class CameraViewModel(app: Application) : AndroidViewModel(app) {
                 _ui.update { it.copy(screenFlash = true) }
                 delay(SCREEN_FLASH_SETTLE_MS) // let the display reach full brightness and AE adapt
             }
-            controller.capture(jpegOrientation, st.settings.jpegQuality, includeRaw = !burst, location = currentLocation(st))
+            controller.capture(
+                jpegOrientation, st.settings.jpegQuality, includeRaw = !burst, location = currentLocation(st), waitForFocus = !burst,
+            )
         } catch (e: Exception) {
             Log.e(TAG, "capture", e)
             showMessage("Capture failed: ${e.message}")
@@ -1169,9 +1217,11 @@ class CameraViewModel(app: Application) : AndroidViewModel(app) {
             onRecordingStarted()
             return
         }
+        // Encode in the sensor's landscape orientation (e.g. 3840×2160, which every 4K encoder supports;
+        // portrait 2160×3840 often isn't) and let the player rotate it via the orientation hint.
         val rotated = lens.sensorOrientation % 180 != 0
-        val w = StreamSpecs.minEven(if (rotated) spec.previewSize.height else spec.previewSize.width, 2)
-        val h = StreamSpecs.minEven(if (rotated) spec.previewSize.width else spec.previewSize.height, 2)
+        val w = StreamSpecs.minEven(spec.previewSize.width, 2)
+        val h = StreamSpecs.minEven(spec.previewSize.height, 2)
         val s = st.settings
         val timelapse = s.videoKind == VideoKind.TIMELAPSE
         val fps = if (timelapse) 30 else spec.fpsRange?.upper ?: 30
@@ -1179,12 +1229,14 @@ class CameraViewModel(app: Application) : AndroidViewModel(app) {
             s.videoCodec == VideoCodec.HEVC && VideoRecorder.encoderSupports(VideoCodec.HEVC.mime, w, h, fps) -> VideoCodec.HEVC
             VideoRecorder.encoderSupports(VideoCodec.H264.mime, w, h, fps) -> VideoCodec.H264
             else -> {
-                showMessage("The video encoder can't do ${h}p at $fps fps – pick a lower resolution")
+                showMessage("The video encoder can't do ${min(w, h)}p at $fps fps – pick a lower resolution")
                 return
             }
         }
         val bitrate = VideoRecorder.bitrate(w, h, fps, codec == VideoCodec.HEVC, s.videoHighBitrate)
-        val hint = Orientations.videoHint(orientation.rotation.value, lens.isFront, s.mirrorFront)
+        // The portrait frame is stored rotated 90° counter-clockwise, so the player turns it 90° more.
+        val portraitHint = Orientations.videoHint(orientation.rotation.value, lens.isFront, s.mirrorFront)
+        val hint = if (rotated) (portraitHint + 90) % 360 else portraitHint
         val audio = !timelapse && s.recordAudio && ContextCompat.checkSelfPermission(getApplication<Application>(), Manifest.permission.RECORD_AUDIO) ==
             PackageManager.PERMISSION_GRANTED
         val surface = try {
@@ -1199,7 +1251,13 @@ class CameraViewModel(app: Application) : AndroidViewModel(app) {
             showMessage("Couldn't start recording: ${e.message}")
             return
         }
-        renderer.addEncoder(VIDEO_KEY, surface, w, h, lens.isFront && !s.mirrorFront)
+        renderer.addEncoder(
+            VIDEO_KEY, surface, w, h, lens.isFront && !s.mirrorFront,
+            rotation = if (rotated) 1 else 0,
+            // MediaRecorder stamps audio with the monotonic clock; timelapse has no audio but the same
+            // timeline keeps its frame spacing right too.
+            monotonicPts = true,
+        )
         onRecordingStarted()
     }
 

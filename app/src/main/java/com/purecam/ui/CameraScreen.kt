@@ -749,20 +749,22 @@ private fun TopBarItems(vm: CameraViewModel, ui: UiState, rot: Float) {
                 }
             }
             VideoKind.TIMELAPSE -> {
-                BarText(s.videoResolution.label, rot, enabled = !busy) {
-                    val order = VideoResolution.entries
-                    vm.updateSettings(reopenCamera = true) { it.copy(videoResolution = order[(order.indexOf(it.videoResolution) + 1) % order.size]) }
+                val (res, _) = vm.effectiveVideo(ui)
+                BarText(res.label, rot, enabled = !busy) {
+                    val order = vm.videoResolutionChoices(ui)
+                    vm.updateSettings(reopenCamera = true) { it.copy(videoResolution = order[(order.indexOf(res) + 1) % order.size]) }
                 }
                 BarText("${s.timelapseSpeed}x", rot, active = true, enabled = !busy) { vm.cycleTimelapseSpeed() }
             }
             VideoKind.NORMAL -> {
-                BarText(s.videoResolution.label, rot, enabled = !busy) {
-                    val order = VideoResolution.entries
-                    vm.updateSettings(reopenCamera = true) { it.copy(videoResolution = order[(order.indexOf(it.videoResolution) + 1) % order.size]) }
+                val (res, fps) = vm.effectiveVideo(ui)
+                BarText(res.label, rot, enabled = !busy) {
+                    val order = vm.videoResolutionChoices(ui)
+                    vm.updateSettings(reopenCamera = true) { it.copy(videoResolution = order[(order.indexOf(res) + 1) % order.size]) }
                 }
-                BarText("${s.videoFps}fps", rot, enabled = !busy) {
-                    val order = listOf(24, 30, 60)
-                    vm.updateSettings(reopenCamera = true) { it.copy(videoFps = order[(order.indexOf(it.videoFps) + 1) % order.size]) }
+                BarText("${fps}fps", rot, enabled = !busy) {
+                    val order = vm.videoFpsChoices(ui)
+                    vm.updateSettings(reopenCamera = true) { it.copy(videoResolution = res, videoFps = order[(order.indexOf(fps) + 1) % order.size]) }
                 }
                 BarText("EIS", rot, active = s.stabilization, enabled = !busy) {
                     vm.updateSettings { it.copy(stabilization = !it.stabilization) }
